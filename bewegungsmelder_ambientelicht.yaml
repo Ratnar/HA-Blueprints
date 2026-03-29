@@ -1,0 +1,230 @@
+blueprint:
+  name: Bewegungsmelder mit Ambientelicht
+  description: >
+    Steuert ein oder mehrere Ambientelichter per Bewegungsmelder.
+    Hauptlichter sind optional. Helligkeitssensor kann optional
+    berücksichtigt werden.
+  domain: automation
+  input:
+
+    # ==========================================================
+    # 👣 Bewegung & Grundverhalten
+    # ==========================================================
+    motion_sensor:
+      name: 👣 Bewegungsmelder
+      description: Binärsensor des Bewegungsmelders (Belegung / Präsenz)
+      selector:
+        entity:
+          domain: binary_sensor
+
+    no_motion_timeout:
+      name: ⏱ Nachlaufzeit (Sekunden)
+      description: >
+        Zeit nach der letzten erkannten Bewegung, nach der die Ambientelichter
+        wieder ausgeschaltet werden.
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 600
+          unit_of_measurement: s
+          mode: box
+
+    # ==========================================================
+    # 💡 Lichter
+    # ==========================================================
+    main_lights:
+      name: 💡 Hauptlichter (optional)
+      description: >
+        Ein oder mehrere Hauptlichter. Wenn leer gelassen, werden nur
+        die Ambientelichter anhand von Bewegung (und optional Helligkeit)
+        gesteuert.
+      default: []
+      selector:
+        entity:
+          domain: light
+          multiple: true
+
+    ambiente_lights:
+      name: ✨ Ambientelichter
+      description: Ein oder mehrere Lichter als Ambientelicht / Unterlicht.
+      selector:
+        entity:
+          domain: light
+          multiple: true
+
+    # ==========================================================
+    # 🌞 Helligkeit (optional)
+    # ==========================================================
+    use_illuminance:
+      name: 🌞 Helligkeit berücksichtigen
+      description: >
+        Wenn aktiviert, werden die folgenden Helligkeits-Optionen zur
+        Entscheidung genutzt, ob Ambientelichter eingeschaltet werden.
+        Wenn deaktiviert, ist es egal wie hell es ist.
+      default: true
+      selector:
+        boolean: {}
+
+    illuminance_sensor:
+      name: 📈 Helligkeitssensor (optional)
+      description: >
+        Sensor für die Beleuchtungsstärke (z.B. im Bewegungsmelder).
+        Nur relevant, wenn "🌞 Helligkeit berücksichtigen" aktiv ist.
+      default: ""
+      selector:
+        entity:
+          domain: sensor
+          device_class: illuminance
+
+    illuminance_threshold:
+      name: 🎚 Helligkeitsschwelle (lx)
+      description: >
+        Ambientelichter werden nur eingeschaltet, wenn der Sensorwert
+        unter dieser Schwelle liegt.
+      default: 2
+      selector:
+        number:
+          min: 0
+          max: 500
+          unit_of_measurement: lx
+          mode: box
+
+# ============================================================
+# 🔧 Variablen
+# ============================================================
+variables:
+  motion_sensor: !input motion_sensor
+  main_lights: !input main_lights
+  ambiente_lights: !input ambiente_lights
+  illuminance_sensor: !input illuminance_sensor
+  illuminance_threshold: !input illuminance_threshold
+  use_illuminance: !input use_illuminance
+
+  # True, wenn EITHER Helligkeit nicht genutzt wird ODER
+  # (Sensor gesetzt UND unter Schwelle ist)
+  illuminance_ok: >
+    {% if not use_illuminance %}
+      true
+    {% else %}
+      {% if illuminance_sensor in ['', none] %}
+        false
+      {% else %}
+        {{ states(illuminance_sensor) | float(0) < illuminance_threshold }}
+      {% endif %}
+    {% endif %}
+
+  # True, wenn entweder keine Hauptlichter definiert sind
+  # ODER alle definierten Hauptlichter aus sind
+  main_lights_all_off: >
+    {% if main_lights | count == 0 %}
+      true
+    {% else %}
+      {{ main_lights | select('is_state', 'on') | list | count == 0 }}
+    {% endif %}
+
+# ============================================================
+# 🔔 Trigger
+# ============================================================
+triggers:
+  - trigger: state
+    entity_id: !input motion_sensor
+    to: "on"
+    id: occupied
+
+  - trigger: state
+    entity_id: !input motion_sensor
+    to: "off"
+    for:
+      seconds: !input no_motion_timeout
+    id: free
+
+  - trigger: state
+    entity_id: !input main_lights
+    to: "on"
+    id: light_on
+
+  - trigger: state
+    entity_id: !input main_lights
+    to: "off"
+    id: light_off
+
+conditions: []
+
+# ============================================================
+# 🎬 Aktionen
+# ============================================================
+actions:
+  - choose:
+      # -------------------------------------------------------
+      # 💡 Hauptlichter an -> Ambientelichter aus
+      # -------------------------------------------------------
+      - alias: Ambientelichter ausschalten wenn Hauptlicht an
+        conditions:
+          - condition: trigger
+            id:
+              - light_on
+        sequence:
+          - action: light.turn_off
+            target:
+              entity_id: "{{ ambiente_lights }}"
+
+      # -------------------------------------------------------
+      # 💡 Hauptlichter aus -> Ambientelichter an
+      # Berücksichtigt optional Helligkeit und Hauptlichter
+      # -------------------------------------------------------
+      - alias: Ambientelichter einschalten wenn Hauptlicht aus
+        conditions:
+          - condition: trigger
+            id:
+              - light_off
+          - condition: template
+            value_template: "{{ is_state(motion_sensor, 'on') }}"
+            alias: Bewegungsmelder erkennt Belegung
+          - condition: template
+            value_template: "{{ illuminance_ok }}"
+            alias: Helligkeit ok (oder ignoriert)
+          - condition: template
+            value_template: "{{ main_lights_all_off }}"
+            alias: Alle Hauptlichter aus oder nicht definiert
+        sequence:
+          - action: light.turn_on
+            target:
+              entity_id: "{{ ambiente_lights }}"
+
+      # -------------------------------------------------------
+      # 👣 Bewegung -> Ambientelichter an
+      # Wenn keine Hauptlichter definiert sind, immer bei Bewegung.
+      # Sonst nur wenn alle Hauptlichter aus.
+      # Helligkeit optional.
+      # -------------------------------------------------------
+      - alias: Ambientelichter bei Bewegung anschalten
+        conditions:
+          - condition: trigger
+            id:
+              - occupied
+          - condition: template
+            value_template: "{{ main_lights_all_off }}"
+            alias: Alle Hauptlichter aus oder nicht definiert
+          - condition: template
+            value_template: "{{ illuminance_ok }}"
+            alias: Helligkeit ok (oder ignoriert)
+        sequence:
+          - action: light.turn_on
+            target:
+              entity_id: "{{ ambiente_lights }}"
+
+      # -------------------------------------------------------
+      # 👣 Keine Bewegung -> Ambientelichter aus
+      # -------------------------------------------------------
+      - alias: Ambientelichter bei Bewegung ausschalten
+        conditions:
+          - condition: trigger
+            id:
+              - free
+        sequence:
+          - action: light.turn_off
+            target:
+              entity_id: "{{ ambiente_lights }}"
+
+mode: restart
