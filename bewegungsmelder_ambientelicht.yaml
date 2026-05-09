@@ -90,6 +90,73 @@ blueprint:
           unit_of_measurement: lx
           mode: box
 
+    # ==========================================================
+    # 🎨 Farbeinstellungen (optional)
+    # ==========================================================
+    color_mode:
+      name: 🎨 Farbmodus
+      description: >
+        Wähle, ob die Ambientelichter mit einer bestimmten Farbe oder
+        Farbtemperatur eingeschaltet werden. "Keine Vorgabe" lässt die
+        Lichter mit ihrer zuletzt gespeicherten Einstellung an.
+      default: "none"
+      selector:
+        select:
+          options:
+            - label: "Keine Vorgabe"
+              value: "none"
+            - label: "RGB-Farbe"
+              value: "rgb"
+            - label: "Farbtemperatur (Kelvin)"
+              value: "kelvin"
+
+    ambient_rgb_color:
+      name: 🌈 RGB-Farbe
+      description: >
+        Farbe der Ambientelichter (nur aktiv wenn Farbmodus = "RGB-Farbe").
+      default: [255, 100, 0]
+      selector:
+        color_rgb: {}
+
+    ambient_color_temp_kelvin:
+      name: 🕯 Farbtemperatur (Kelvin)
+      description: >
+        Farbtemperatur der Ambientelichter, 2000K = warmweiß, 6500K = kaltweiß
+        (nur aktiv wenn Farbmodus = "Farbtemperatur (Kelvin)").
+      default: 2700
+      selector:
+        number:
+          min: 2000
+          max: 6500
+          unit_of_measurement: K
+          mode: slider
+
+    ambient_brightness_pct:
+      name: 💡 Helligkeit (%)
+      description: >
+        Helligkeit der Ambientelichter beim Einschalten (1–100 %).
+        Nur aktiv wenn ein Farbmodus gewählt ist.
+      default: 100
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: "%"
+          mode: slider
+
+    transition_duration:
+      name: ⏳ Überblendzeit (Sekunden)
+      description: >
+        Sanftes Ein-/Ausblenden beim Schalten der Ambientelichter.
+        0 = sofort, max. 10 Sekunden.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 10
+          unit_of_measurement: s
+          mode: slider
+
 # ============================================================
 # 🔧 Variablen
 # ============================================================
@@ -100,6 +167,26 @@ variables:
   illuminance_sensor: !input illuminance_sensor
   illuminance_threshold: !input illuminance_threshold
   use_illuminance: !input use_illuminance
+  color_mode: !input color_mode
+  ambient_rgb_color: !input ambient_rgb_color
+  ambient_color_temp_kelvin: !input ambient_color_temp_kelvin
+  ambient_brightness_pct: !input ambient_brightness_pct
+  transition_duration: !input transition_duration
+
+  # Baut das Service-Data-Dict für light.turn_on dynamisch auf
+  light_service_data: >
+    {% set d = namespace(data={}) %}
+    {% if color_mode == 'rgb' %}
+      {% set d.data = d.data | combine({'rgb_color': ambient_rgb_color}) %}
+      {% set d.data = d.data | combine({'brightness_pct': ambient_brightness_pct}) %}
+    {% elif color_mode == 'kelvin' %}
+      {% set d.data = d.data | combine({'color_temp_kelvin': ambient_color_temp_kelvin}) %}
+      {% set d.data = d.data | combine({'brightness_pct': ambient_brightness_pct}) %}
+    {% endif %}
+    {% if transition_duration > 0 %}
+      {% set d.data = d.data | combine({'transition': transition_duration}) %}
+    {% endif %}
+    {{ d.data }}
 
   # True, wenn EITHER Helligkeit nicht genutzt wird ODER
   # (Sensor gesetzt UND unter Schwelle ist)
@@ -191,6 +278,7 @@ actions:
           - action: light.turn_on
             target:
               entity_id: "{{ ambiente_lights }}"
+            data: "{{ light_service_data }}"
 
       # -------------------------------------------------------
       # 👣 Bewegung -> Ambientelichter an
@@ -213,6 +301,7 @@ actions:
           - action: light.turn_on
             target:
               entity_id: "{{ ambiente_lights }}"
+            data: "{{ light_service_data }}"
 
       # -------------------------------------------------------
       # 👣 Keine Bewegung -> Ambientelichter aus
