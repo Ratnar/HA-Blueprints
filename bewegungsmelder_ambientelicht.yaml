@@ -3,7 +3,8 @@ blueprint:
   description: >
     Steuert ein oder mehrere Ambientelichter per Bewegungsmelder.
     Hauptlichter sind optional. Helligkeitssensor kann optional
-    berücksichtigt werden.
+    berücksichtigt werden. Fällt die Helligkeit unter die Schwelle,
+    während noch Bewegung erkannt wird, gehen die Ambientelichter ebenfalls an.
   domain: automation
   input:
 
@@ -61,6 +62,8 @@ blueprint:
       description: >
         Wenn aktiviert, werden die folgenden Helligkeits-Optionen zur
         Entscheidung genutzt, ob Ambientelichter eingeschaltet werden.
+        Außerdem löst dann ein Absinken unter die Schwelle selbst das
+        Einschalten aus (sofern noch Bewegung erkannt wird).
         Wenn deaktiviert, ist es egal wie hell es ist.
       default: true
       selector:
@@ -135,7 +138,8 @@ blueprint:
       name: 💡 Helligkeit (%)
       description: >
         Helligkeit der Ambientelichter beim Einschalten (1–100 %).
-        Nur aktiv wenn ein Farbmodus gewählt ist.
+        Bei aktiver Zeitanpassung ist das der Tageswert. Ohne Zeitanpassung
+        nur aktiv, wenn ein Farbmodus gewählt ist.
       default: 100
       selector:
         number:
@@ -157,6 +161,67 @@ blueprint:
           unit_of_measurement: s
           mode: slider
 
+    # ==========================================================
+    # 🌙 Zeitabhängige Helligkeit (optional)
+    # ==========================================================
+    use_time_brightness:
+      name: 🌙 Helligkeit nach Uhrzeit anpassen
+      description: >
+        Wenn aktiviert, wird abends langsam von "💡 Helligkeit (%)" auf die
+        Nachthelligkeit gedimmt und morgens wieder aufgehellt. Gilt in jedem
+        Farbmodus. Bereits eingeschaltete Ambientelichter werden alle
+        5 Minuten nachgeregelt.
+      default: false
+      selector:
+        boolean: {}
+
+    night_brightness_pct:
+      name: 🌑 Nachthelligkeit (%)
+      description: Helligkeit zwischen "Nachtwert erreicht" und "Aufhellen beginnt".
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: "%"
+          mode: slider
+
+    evening_start:
+      name: 🌆 Abdimmen beginnt
+      description: Ab hier wird langsam dunkler.
+      default: "20:00:00"
+      selector:
+        time: {}
+
+    evening_end:
+      name: 🌃 Nachtwert erreicht
+      description: Ab hier gilt die Nachthelligkeit.
+      default: "23:30:00"
+      selector:
+        time: {}
+
+    morning_start:
+      name: 🌅 Aufhellen beginnt
+      description: Ab hier wird langsam heller.
+      default: "05:30:00"
+      selector:
+        time: {}
+
+    morning_end:
+      name: ☀️ Tageswert erreicht
+      description: Ab hier gilt wieder die volle Helligkeit.
+      default: "07:30:00"
+      selector:
+        time: {}
+
+# ============================================================
+# 🔧 Trigger-Variablen (für das Helligkeits-Template im Trigger)
+# ============================================================
+trigger_variables:
+  t_use_illuminance: !input use_illuminance
+  t_illuminance_sensor: !input illuminance_sensor
+  t_illuminance_threshold: !input illuminance_threshold
+
 # ============================================================
 # 🔧 Variablen
 # ============================================================
@@ -172,16 +237,52 @@ variables:
   ambient_color_temp_kelvin: !input ambient_color_temp_kelvin
   ambient_brightness_pct: !input ambient_brightness_pct
   transition_duration: !input transition_duration
+  use_time_brightness: !input use_time_brightness
+  night_brightness_pct: !input night_brightness_pct
+  evening_start: !input evening_start
+  evening_end: !input evening_end
+  morning_start: !input morning_start
+  morning_end: !input morning_end
+
+  # Aktuelle Helligkeit: fester Wert oder gleitend nach Uhrzeit.
+  # Alle Zeiten werden in Minuten ab "Abdimmen beginnt" gerechnet,
+  # dadurch ist der Wechsel über Mitternacht kein Problem.
+  current_brightness_pct: >
+    {% if not use_time_brightness %}
+      {{ ambient_brightness_pct }}
+    {% else %}
+      {% set es = today_at(evening_start) %}
+      {% set ee = today_at(evening_end) %}
+      {% set ms = today_at(morning_start) %}
+      {% set me = today_at(morning_end) %}
+      {% set s = es.hour * 60 + es.minute %}
+      {% set t = (now().hour * 60 + now().minute - s) % 1440 %}
+      {% set night = (ee.hour * 60 + ee.minute - s) % 1440 %}
+      {% set rise = (ms.hour * 60 + ms.minute - s) % 1440 %}
+      {% set day = (me.hour * 60 + me.minute - s) % 1440 %}
+      {% set hi = ambient_brightness_pct %}
+      {% set lo = night_brightness_pct %}
+      {% if t < night %}
+        {{ (hi - (hi - lo) * t / night) | round | int }}
+      {% elif t < rise %}
+        {{ lo }}
+      {% elif t < day %}
+        {{ (lo + (hi - lo) * (t - rise) / (day - rise)) | round | int }}
+      {% else %}
+        {{ hi }}
+      {% endif %}
+    {% endif %}
 
   # Baut das Service-Data-Dict für light.turn_on dynamisch auf
   light_service_data: >
     {% set d = namespace(data={}) %}
     {% if color_mode == 'rgb' %}
       {% set d.data = d.data | combine({'rgb_color': ambient_rgb_color}) %}
-      {% set d.data = d.data | combine({'brightness_pct': ambient_brightness_pct}) %}
     {% elif color_mode == 'kelvin' %}
       {% set d.data = d.data | combine({'color_temp_kelvin': ambient_color_temp_kelvin}) %}
-      {% set d.data = d.data | combine({'brightness_pct': ambient_brightness_pct}) %}
+    {% endif %}
+    {% if use_time_brightness or color_mode != 'none' %}
+      {% set d.data = d.data | combine({'brightness_pct': current_brightness_pct | int}) %}
     {% endif %}
     {% if transition_duration > 0 %}
       {% set d.data = d.data | combine({'transition': transition_duration}) %}
@@ -235,6 +336,20 @@ triggers:
     entity_id: !input main_lights
     to: "off"
     id: light_off
+
+  # 🌙 Helligkeit fällt unter die Schwelle (false -> true)
+  # unavailable/unknown zählen nicht als "dunkel" (float(9999))
+  - trigger: template
+    id: dark
+    value_template: >
+      {{ t_use_illuminance
+         and t_illuminance_sensor not in ['', none]
+         and states(t_illuminance_sensor) | float(9999) < t_illuminance_threshold }}
+
+  # 🕔 Regelmäßiges Nachregeln der Helligkeit
+  - trigger: time_pattern
+    minutes: "/5"
+    id: adjust
 
 conditions: []
 
@@ -304,6 +419,27 @@ actions:
             data: "{{ light_service_data }}"
 
       # -------------------------------------------------------
+      # 🌙 Es wird dunkel -> Ambientelichter an, falls noch Bewegung
+      # Die Helligkeitsprüfung steckt bereits im Trigger.
+      # -------------------------------------------------------
+      - alias: Ambientelichter einschalten wenn es dunkel wird
+        conditions:
+          - condition: trigger
+            id:
+              - dark
+          - condition: template
+            value_template: "{{ is_state(motion_sensor, 'on') }}"
+            alias: Bewegungsmelder erkennt noch Belegung
+          - condition: template
+            value_template: "{{ main_lights_all_off }}"
+            alias: Alle Hauptlichter aus oder nicht definiert
+        sequence:
+          - action: light.turn_on
+            target:
+              entity_id: "{{ ambiente_lights }}"
+            data: "{{ light_service_data }}"
+
+      # -------------------------------------------------------
       # 👣 Keine Bewegung -> Ambientelichter aus
       # -------------------------------------------------------
       - alias: Ambientelichter bei Bewegung ausschalten
@@ -315,5 +451,28 @@ actions:
           - action: light.turn_off
             target:
               entity_id: "{{ ambiente_lights }}"
+
+      # -------------------------------------------------------
+      # 🕔 Eingeschaltete Ambientelichter nachregeln
+      # Schaltet nie ein ausgeschaltetes Licht ein.
+      # -------------------------------------------------------
+      - alias: Helligkeit nach Uhrzeit nachregeln
+        conditions:
+          - condition: trigger
+            id:
+              - adjust
+          - condition: template
+            value_template: "{{ use_time_brightness }}"
+            alias: Zeitanpassung aktiv
+          - condition: template
+            value_template: "{{ ambiente_lights | select('is_state', 'on') | list | count > 0 }}"
+            alias: Mindestens ein Ambientelicht ist an
+        sequence:
+          - action: light.turn_on
+            target:
+              entity_id: "{{ ambiente_lights | select('is_state', 'on') | list }}"
+            data:
+              brightness_pct: "{{ current_brightness_pct | int }}"
+              transition: 10
 
 mode: restart
