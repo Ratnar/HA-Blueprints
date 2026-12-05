@@ -1,0 +1,200 @@
+blueprint:
+  name: Thermostat – externer Temperatursensor & Fenster
+  description: >
+    Schreibt die Temperatur eines externen Sensors regelmäßig ins Thermostat
+    (inkl. optionalem "Externer Sensor aktiv"-Flag) und schaltet das Thermostat
+    aus, solange ein Fenster offen ist.
+  domain: automation
+  input:
+    thermostat:
+      name: Thermostat
+      selector:
+        entity:
+          domain: climate
+    temp_sensor:
+      name: Externer Temperatursensor
+      selector:
+        entity:
+          domain: sensor
+          device_class: temperature
+    external_temp_number:
+      name: Number-Entität für die externe Temperatur (am Thermostat)
+      selector:
+        entity:
+          domain: number
+    temp_factor:
+      name: Umrechnungsfaktor
+      description: >
+        1 = Wert unverändert in °C. Manche Thermostate erwarten Hundertstel
+        Grad (21,5 °C = 2150) -> dann 100 eintragen.
+      default: 1
+      selector:
+        number:
+          min: 0.01
+          max: 1000
+          step: any
+    flag_entity:
+      name: Flag "Externer Sensor aktiv" (optional)
+      description: Switch, Select oder Input Boolean. Leer lassen, falls nicht vorhanden.
+      default: ""
+      selector:
+        entity:
+          domain: [switch, select, input_boolean]
+    flag_option:
+      name: Option, falls das Flag ein Select ist (optional)
+      description: Exakter Text der Option, die "externer Sensor" aktiviert.
+      default: ""
+      selector:
+        text:
+    window_sensors:
+      name: Fensterkontakte
+      selector:
+        entity:
+          domain: binary_sensor
+          multiple: true
+    open_delay:
+      name: Verzögerung bis Thermostat aus
+      default:
+        hours: 0
+        minutes: 0
+        seconds: 30
+      selector:
+        duration:
+    close_delay:
+      name: Verzögerung bis Thermostat wieder an
+      default:
+        hours: 0
+        minutes: 0
+        seconds: 15
+      selector:
+        duration:
+    restore_mode:
+      name: Modus beim Wiedereinschalten
+      default: heat
+      selector:
+        select:
+          options: [heat, auto, heat_cool]
+    refresh_interval:
+      name: Temperatur zusätzlich regelmäßig neu senden
+      description: Intervall in Minuten
+      default: "/10"
+      selector:
+        select:
+          options:
+            - label: alle 5 Minuten
+              value: "/5"
+            - label: alle 10 Minuten
+              value: "/10"
+            - label: alle 15 Minuten
+              value: "/15"
+            - label: alle 30 Minuten
+              value: "/30"
+
+mode: queued
+max: 10
+
+variables:
+  thermostat: !input thermostat
+  temp_sensor: !input temp_sensor
+  external_temp_number: !input external_temp_number
+  temp_factor: !input temp_factor
+  flag_entity: !input flag_entity
+  flag_option: !input flag_option
+  window_sensors: !input window_sensors
+  restore_mode: !input restore_mode
+
+trigger:
+  - platform: state
+    entity_id: !input temp_sensor
+    id: sync
+  - platform: time_pattern
+    minutes: !input refresh_interval
+    id: sync
+  - platform: homeassistant
+    event: start
+    id: sync
+  - platform: state
+    entity_id: !input thermostat
+    from: unavailable
+    id: sync
+  - platform: state
+    entity_id: !input window_sensors
+    to: "on"
+    for: !input open_delay
+    id: open
+  - platform: state
+    entity_id: !input window_sensors
+    to: "off"
+    for: !input close_delay
+    id: closed
+
+action:
+  - choose:
+      # --- Externe Temperatur + Flag setzen ---
+      - conditions:
+          - condition: trigger
+            id: sync
+          - condition: template
+            value_template: "{{ states(temp_sensor) | is_number }}"
+          - condition: not
+            conditions:
+              - condition: state
+                entity_id: !input thermostat
+                state: unavailable
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ flag_entity != '' }}"
+            then:
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: >
+                          {{ flag_entity.startswith('select.')
+                             and flag_option != ''
+                             and states(flag_entity) != flag_option }}
+                    sequence:
+                      - action: select.select_option
+                        target:
+                          entity_id: "{{ flag_entity }}"
+                        data:
+                          option: "{{ flag_option }}"
+                  - conditions:
+                      - condition: template
+                        value_template: >
+                          {{ not flag_entity.startswith('select.')
+                             and is_state(flag_entity, 'off') }}
+                    sequence:
+                      - action: homeassistant.turn_on
+                        target:
+                          entity_id: "{{ flag_entity }}"
+          - action: number.set_value
+            target:
+              entity_id: "{{ external_temp_number }}"
+            data:
+              value: "{{ (states(temp_sensor) | float * temp_factor | float) | round(2) }}"
+
+      # --- Fenster auf: Thermostat aus ---
+      - conditions:
+          - condition: trigger
+            id: open
+        sequence:
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: !input thermostat
+            data:
+              hvac_mode: "off"
+
+      # --- Fenster zu: Thermostat an (nur wenn ALLE Fenster zu sind) ---
+      - conditions:
+          - condition: trigger
+            id: closed
+          - condition: template
+            value_template: >
+              {{ expand(window_sensors) | selectattr('state', 'eq', 'on') | list | count == 0 }}
+        sequence:
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: !input thermostat
+            data:
+              hvac_mode: "{{ restore_mode }}"
