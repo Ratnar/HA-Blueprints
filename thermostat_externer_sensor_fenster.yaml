@@ -2,8 +2,9 @@ blueprint:
   name: Thermostat – externer Temperatursensor & Fenster
   description: >
     Schreibt die Temperatur eines externen Sensors regelmäßig ins Thermostat
-    (inkl. optionalem "Externer Sensor aktiv"-Flag) und schaltet das Thermostat
-    aus, solange ein Fenster offen ist.
+    (inkl. optionalem "Externer Sensor aktiv"-Flag), schaltet das Thermostat
+    aus, solange ein Fenster offen ist, und kann bei weiterem Heizen oberhalb
+    des Sollwerts vorübergehend einen Temperatur-Offset senden.
   domain: automation
   input:
     thermostat:
@@ -44,6 +45,36 @@ blueprint:
           min: 0
           max: 2
           step: 1
+    offset_threshold:
+      name: Überschreitung des Sollwerts für den Offset
+      description: >
+        Der Offset greift, wenn der externe Sensor um mindestens diesen Wert
+        über dem Sollwert liegt und das Thermostat weiterhin heizt.
+      default: 0.5
+      selector:
+        number:
+          min: 0
+          max: 10
+          step: 0.1
+          unit_of_measurement: °C
+    heating_offset:
+      name: Vorübergehender Temperatur-Offset
+      description: Dieser Wert wird zur gemessenen Temperatur addiert.
+      default: 1
+      selector:
+        number:
+          min: 0.1
+          max: 10
+          step: 0.1
+          unit_of_measurement: °C
+    heating_offset_duration:
+      name: Dauer des Temperatur-Offsets
+      default:
+        hours: 0
+        minutes: 5
+        seconds: 0
+      selector:
+        duration:
     flag_entity:
       name: Flag "Externer Sensor aktiv" (optional)
       description: Switch, Select oder Input Boolean. Leer lassen, falls nicht vorhanden.
@@ -110,6 +141,8 @@ variables:
   external_temp_number: !input external_temp_number
   temp_factor: !input temp_factor
   decimal_places: !input decimal_places
+  offset_threshold: !input offset_threshold
+  heating_offset: !input heating_offset
   flag_entity: !input flag_entity
   flag_option: !input flag_option
   window_sensors: !input window_sensors
@@ -129,6 +162,15 @@ trigger:
     entity_id: !input thermostat
     from: unavailable
     id: sync
+  - platform: template
+    value_template: >
+      {{ states(temp_sensor) | is_number
+         and state_attr(thermostat, 'temperature') | is_number
+         and state_attr(thermostat, 'hvac_action') == 'heating'
+         and (states(temp_sensor) | float)
+             > (state_attr(thermostat, 'temperature') | float)
+               + (offset_threshold | float) }}
+    id: heating_offset
   - platform: state
     entity_id: !input window_sensors
     to: "on"
@@ -142,6 +184,37 @@ trigger:
 
 action:
   - choose:
+      # --- Vorübergehenden Temperatur-Offset setzen und zurücknehmen ---
+      - conditions:
+          - condition: trigger
+            id: heating_offset
+          - condition: template
+            value_template: >
+              {{ states(temp_sensor) | is_number
+                 and state_attr(thermostat, 'temperature') | is_number
+                 and state_attr(thermostat, 'hvac_action') == 'heating'
+                 and (states(temp_sensor) | float)
+                     > (state_attr(thermostat, 'temperature') | float)
+                       + (offset_threshold | float) }}
+        sequence:
+          - action: number.set_value
+            target:
+              entity_id: "{{ external_temp_number }}"
+            data:
+              value: >
+                {{ ((states(temp_sensor) | float + heating_offset | float)
+                    * temp_factor | float) | round(decimal_places | int) }}
+          - delay: !input heating_offset_duration
+          - if:
+              - condition: template
+                value_template: "{{ states(temp_sensor) | is_number }}"
+            then:
+              - action: number.set_value
+                target:
+                  entity_id: "{{ external_temp_number }}"
+                data:
+                  value: "{{ (states(temp_sensor) | float * temp_factor | float) | round(decimal_places | int) }}"
+
       # --- Externe Temperatur + Flag setzen ---
       - conditions:
           - condition: trigger
