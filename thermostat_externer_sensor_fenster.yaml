@@ -33,6 +33,17 @@ blueprint:
           min: 0.01
           max: 1000
           step: any
+    decimal_places:
+      name: Nachkommastellen beim Senden
+      description: >
+        Rundet den Zahlenwert vor dem Senden. Das Anzeigeformat bestimmt weiterhin
+        das Thermostat.
+      default: 2
+      selector:
+        number:
+          min: 0
+          max: 2
+          step: 1
     flag_entity:
       name: Flag "Externer Sensor aktiv" (optional)
       description: Switch, Select oder Input Boolean. Leer lassen, falls nicht vorhanden.
@@ -98,6 +109,7 @@ variables:
   temp_sensor: !input temp_sensor
   external_temp_number: !input external_temp_number
   temp_factor: !input temp_factor
+  decimal_places: !input decimal_places
   flag_entity: !input flag_entity
   flag_option: !input flag_option
   window_sensors: !input window_sensors
@@ -172,7 +184,7 @@ action:
             target:
               entity_id: "{{ external_temp_number }}"
             data:
-              value: "{{ (states(temp_sensor) | float * temp_factor | float) | round(2) }}"
+              value: "{{ (states(temp_sensor) | float * temp_factor | float) | round(decimal_places | int) }}"
 
       # --- Fenster auf: Thermostat aus ---
       - conditions:
