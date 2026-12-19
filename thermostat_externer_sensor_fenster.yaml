@@ -135,6 +135,11 @@ blueprint:
 mode: queued
 max: 10
 
+trigger_variables:
+  trigger_thermostat: !input thermostat
+  trigger_temp_sensor: !input temp_sensor
+  trigger_offset_threshold: !input offset_threshold
+
 variables:
   thermostat: !input thermostat
   temp_sensor: !input temp_sensor
@@ -164,12 +169,12 @@ trigger:
     id: sync
   - platform: template
     value_template: >
-      {{ states(temp_sensor) | is_number
-         and state_attr(thermostat, 'temperature') | is_number
-         and state_attr(thermostat, 'hvac_action') == 'heating'
-         and (states(temp_sensor) | float)
-             > (state_attr(thermostat, 'temperature') | float)
-               + (offset_threshold | float) }}
+      {{ states(trigger_temp_sensor) | is_number
+         and state_attr(trigger_thermostat, 'temperature') | is_number
+         and state_attr(trigger_thermostat, 'hvac_action') == 'heating'
+         and (states(trigger_temp_sensor) | float)
+             > (state_attr(trigger_thermostat, 'temperature') | float)
+               + (trigger_offset_threshold | float) }}
     id: heating_offset
   - platform: state
     entity_id: !input window_sensors
@@ -202,8 +207,8 @@ action:
               entity_id: "{{ external_temp_number }}"
             data:
               value: >
-                {{ ((states(temp_sensor) | float + heating_offset | float)
-                    * temp_factor | float) | round(decimal_places | int) }}
+                {{ (((states(temp_sensor) | float) + (heating_offset | float))
+                    * (temp_factor | float)) | round(decimal_places | int) }}
           - delay: !input heating_offset_duration
           - if:
               - condition: template
