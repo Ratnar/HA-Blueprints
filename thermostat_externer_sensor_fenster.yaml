@@ -73,7 +73,7 @@ blueprint:
       name: Dauer der Sollwertabsenkung
       default:
         hours: 0
-        minutes: 5
+        minutes: 0
         seconds: 10
       selector:
         duration:
