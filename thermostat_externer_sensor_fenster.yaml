@@ -4,7 +4,7 @@ blueprint:
     Schreibt die Temperatur eines externen Sensors regelmäßig ins Thermostat
     (inkl. optionalem "Externer Sensor aktiv"-Flag), schaltet das Thermostat
     aus, solange ein Fenster offen ist, und kann bei weiterem Heizen oberhalb
-    des Sollwerts vorübergehend einen Temperatur-Offset senden.
+    des Sollwerts den Sollwert kurz absenken und wiederherstellen.
   domain: automation
   input:
     thermostat:
@@ -46,9 +46,9 @@ blueprint:
           max: 2
           step: 1
     offset_threshold:
-      name: Überschreitung des Sollwerts für den Offset
+      name: Überschreitung des Sollwerts zum Auslösen
       description: >
-        Der Offset greift, wenn der externe Sensor um mindestens diesen Wert
+        Die Sollwertabsenkung greift, wenn der externe Sensor um mindestens diesen Wert
         über dem Sollwert liegt und das Thermostat weiterhin heizt.
       default: 0.5
       selector:
@@ -58,23 +58,23 @@ blueprint:
           step: 0.1
           unit_of_measurement: °C
     heating_offset:
-      name: Vorübergehender Temperatur-Offset
+      name: Kurzzeitige Sollwertabsenkung
       description: >
-        Dieser Wert wird zur gemessenen Temperatur addiert. Positive Werte
-        erhöhen die gesendete Temperatur, negative Werte senken sie.
+        Um diesen Wert wird der Sollwert kurz abgesenkt und danach auf den
+        ursprünglichen Wert zurückgesetzt.
       default: 1
       selector:
         number:
-          min: -10
+          min: 0.1
           max: 10
           step: 0.1
           unit_of_measurement: °C
     heating_offset_duration:
-      name: Dauer des Temperatur-Offsets
+      name: Dauer der Sollwertabsenkung
       default:
         hours: 0
         minutes: 5
-        seconds: 0
+        seconds: 10
       selector:
         duration:
     flag_entity:
@@ -191,7 +191,7 @@ trigger:
 
 action:
   - choose:
-      # --- Vorübergehenden Temperatur-Offset setzen und zurücknehmen ---
+      # --- Sollwert kurz absenken und wiederherstellen ---
       - conditions:
           - condition: trigger
             id: heating_offset
@@ -204,23 +204,19 @@ action:
                      > (state_attr(thermostat, 'temperature') | float)
                        + (offset_threshold | float) }}
         sequence:
-          - action: number.set_value
+          - variables:
+              original_setpoint: "{{ state_attr(thermostat, 'temperature') | float }}"
+          - action: climate.set_temperature
             target:
-              entity_id: "{{ external_temp_number }}"
+              entity_id: !input thermostat
             data:
-              value: >
-                {{ (((states(temp_sensor) | float) + (heating_offset | float))
-                    * (temp_factor | float)) | round(decimal_places | int) }}
+              temperature: "{{ (original_setpoint | float) - (heating_offset | float) }}"
           - delay: !input heating_offset_duration
-          - if:
-              - condition: template
-                value_template: "{{ states(temp_sensor) | is_number }}"
-            then:
-              - action: number.set_value
-                target:
-                  entity_id: "{{ external_temp_number }}"
-                data:
-                  value: "{{ (states(temp_sensor) | float * temp_factor | float) | round(decimal_places | int) }}"
+          - action: climate.set_temperature
+            target:
+              entity_id: !input thermostat
+            data:
+              temperature: "{{ original_setpoint | float }}"
 
       # --- Externe Temperatur + Flag setzen ---
       - conditions:
